@@ -833,14 +833,21 @@ if (typeof module !== 'undefined' && nerdamer === undefined) {
                     do {
                         e = eqns[n].clone();
 
-                        if (n > 0) {
-                            e = e.sub(vars[0], sol[0]);
+                        if (n === 0) {
+                            sol = solve(e, vars[0]);
+                            continue;
                         }
 
-                        sol = solve(e, vars[0]);
-                        // Skip the first one
-                        if (n === 0) {
-                            continue;
+                        // The shared variable's value is already known from the
+                        // first equation, so substituting it here leaves an
+                        // equation with no variables left. Solving it just
+                        // checks that this equation is consistent with that
+                        // value; its result (typically a trivial "0 = 0"
+                        // placeholder) must not overwrite the real solution.
+                        e = e.sub(vars[0], sol[0]);
+                        if (solve(e, vars[0]).length === 0) {
+                            sol = [];
+                            break;
                         }
                     } while (++n < eqns.length);
 

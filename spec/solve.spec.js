@@ -122,6 +122,16 @@ describe('Solve', () => {
         // Np issue #13
         expect(nerdamer.solveEquations(['0=a*c', '0=b'], ['a', 'b']).toString()).toEqual('a,0,b,0');
     });
+
+    // Issue #130: a redundant equation's trivial "0 = 0" consistency check
+    // was clobbering the real solution found from the first equation.
+    it('should not let redundant equations clobber the solution of a single-variable system', () => {
+        expect(nerdamer.solveEquations(['x-2=0', 'x-2=0']).toString()).toEqual('x,2');
+        expect(nerdamer.solveEquations(['x-2=0', '2*x-4=0']).toString()).toEqual('x,2');
+        expect(nerdamer.solveEquations(['x-5=0', 'x-5=0', 'x-5=0']).toString()).toEqual('x,5');
+        // An inconsistent redundant system still reports no solution
+        expect(nerdamer.solveEquations(['x-2=0', 'x-3=0']).toString()).toEqual('');
+    });
     // #55: nerdamer.solveEquation quits working
     it('should handle text("fractions") without later impact', () => {
         expect(nerdamer.solveEquations('x+1=2', 'x').toString()).toEqual('1');
