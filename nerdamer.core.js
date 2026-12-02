@@ -6243,10 +6243,26 @@ const Build = {
              err(arg + ' not found in argument array');
              }
              */
-            args = argArray;
+            args = Build.checkArgs(argArray);
+        }
+        // The source refers to variables by name, so a variable that isn't a parameter would read
+        // the JavaScript global of that name (e.g. `process`, `globalThis`). It must be a parameter
+        // of this build or of an enclosing one: nested builds (Build.reformat.diff) are pasted into
+        // the outer function's source and see its parameters.
+        const inScope = new Set(args.concat(...BUILD_SCOPES));
+        for (const v of variables(symbol)) {
+            if (!inScope.has(v)) {
+                throw new InvalidVariableNameError(`${v} is not in the argument array`);
+            }
         }
 
-        const fArray = ftext(symbol);
+        BUILD_SCOPES.push(args);
+        let fArray;
+        try {
+            fArray = ftext(symbol);
+        } finally {
+            BUILD_SCOPES.pop();
+        }
 
         // Make all the substitutions;
         for (const x in dependencies[0]) {
@@ -6265,7 +6281,40 @@ const Build = {
 
         return f;
     },
+
+    /**
+     * Checks the parameter names for build(). They are written into the generated source, so
+     * each must be a valid nerdamer variable name (letters, digits, underscore) that isn't a
+     * JavaScript reserved word; anything else could change the code that is compiled.
+     *
+     * @param {unknown} argArray
+     * @returns {string[]}
+     */
+    checkArgs(argArray) {
+        if (!Array.isArray(argArray)) {
+            throw new InvalidVariableNameError('The argument array must be an array of variable names');
+        }
+        return argArray.map(arg => {
+            if (typeof arg !== 'string' || !validVarName(arg) || JS_RESERVED_WORDS.has(arg)) {
+                const shown = typeof arg === 'string' ? arg : typeof arg;
+                throw new InvalidVariableNameError(`${shown} is not a valid argument name`);
+            }
+            return arg;
+        });
+    },
 };
+
+/** Words that can't be parameter names in generated JavaScript (see Build.checkArgs). */
+const JS_RESERVED_WORDS = new Set(
+    (
+        'arguments await break case catch class const continue debugger default delete do else enum eval export ' +
+        'extends false finally for function if implements import in instanceof interface let new null package ' +
+        'private protected public return static super switch this throw true try typeof var void while with yield'
+    ).split(' ')
+);
+
+/** Parameters of the builds currently compiling, outermost first (see Build.build). */
+const BUILD_SCOPES = [];
 
 // Assign Build to CoreDeps immediately
 CoreDeps.classes.Build = Build;
