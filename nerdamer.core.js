@@ -5968,6 +5968,10 @@ const BuildDeps = {
     },
 };
 
+// Generated parameter names by variable for the builds being compiled, outermost first
+/** @type {Map<string, string>[]} */
+const BUILD_SCOPES = [];
+
 /** Build object for compiling mathematical expressions to JavaScript functions. */
 const Build = {
     /** @type {Record<string, Record<string, Function | string | object> | Record<string, string>>} */
@@ -6039,7 +6043,7 @@ const Build = {
                 }
                 deps[1] += `let diff = ${diffStr};`;
                 deps[1] += f;
-                return [`diff(f)(${v})`, deps];
+                return [`diff(f)(${Build.paramName(v)})`, deps];
             },
         };
     },
@@ -6192,7 +6196,9 @@ const Build = {
             // The value
             let value;
 
-            if (group === S || group === P) {
+            if (group === S) {
+                value = Build.paramName(sym.value);
+            } else if (group === P) {
                 value = sym.value;
             } else if (group === FN) {
                 dependencies = Build.compileDependencies(sym.fname, dependencies);
@@ -6206,7 +6212,9 @@ const Build = {
                 }
             } else if (group === EX) {
                 const pg = sym.previousGroup;
-                if (pg === N || pg === S) {
+                if (pg === S) {
+                    value = Build.paramName(sym.value);
+                } else if (pg === N) {
                     value = sym.value;
                 } else if (pg === FN) {
                     value = ftextFunction(sym.fname);
@@ -6231,22 +6239,22 @@ const Build = {
 
             return [c.join('*'), xports.join('').replace(/\n+\s+/gu, ' ')];
         };
-        if (argArray) {
-            // Fix for issue #546
-            // Disable argument checking since it's a bit presumptuous.
-            // Consider f(x) = 5; If I explicitely pass in an argument array contain x
-            // this check will fail and complain since the function doesn't contain x.
-            /*
-             for (let i = 0; i < args.length; i++) {
-             let arg = args[i];
-             if (argArray.indexOf(arg) === -1)
-             err(arg + ' not found in argument array');
-             }
-             */
-            args = argArray;
+        // Fix for issue #546: argArray may contain names that aren't in the expression
+        const names = argArray ? Build.checkArgs(argArray) : args;
+        // Variables become $0, $1, ... ($1_0, ... in nested builds) so no user-supplied name ends up in the source
+        const depth = BUILD_SCOPES.length;
+        args = names.map((_name, i) => (depth === 0 ? `$${i}` : `$${depth}_${i}`));
+        BUILD_SCOPES.push(new Map(names.map((name, i) => [name, args[i]])));
+        let fArray;
+        try {
+            // Reject unbound variables
+            for (const v of variables(symbol)) {
+                Build.paramName(v);
+            }
+            fArray = ftext(symbol);
+        } finally {
+            BUILD_SCOPES.pop();
         }
-
-        const fArray = ftext(symbol);
 
         // Make all the substitutions;
         for (const x in dependencies[0]) {
@@ -6260,10 +6268,53 @@ const Build = {
 
         const f = /** @type {(...args: number[]) => number} */ (
             // eslint-disable-next-line no-new-func
-            new Function(...args, `${(dependencies[1] || '') + fArray[1]} return ${fArray[0]};`)
+            new Function(...args, `'use strict'; ${(dependencies[1] || '') + fArray[1]} return ${fArray[0]};`)
         );
 
         return f;
+    },
+
+    /**
+     * Checks that argArray is an array of distinct strings
+     *
+     * @param {unknown} argArray
+     * @returns {string[]}
+     */
+    checkArgs(argArray) {
+        if (!Array.isArray(argArray)) {
+            throw new InvalidVariableNameError('The argument array must be an array of variable names');
+        }
+        const seen = new Set();
+        for (const arg of argArray) {
+            if (typeof arg !== 'string' || seen.has(arg)) {
+                const shown = typeof arg === 'string' ? arg : typeof arg;
+                throw new InvalidVariableNameError(`${shown} is not a valid argument name`);
+            }
+            seen.add(arg);
+        }
+        return argArray;
+    },
+
+    /**
+     * Returns the generated name for a variable, or throws if it isn't an argument of this or an enclosing build
+     *
+     * @param {string} name
+     * @returns {string}
+     */
+    paramName(name) {
+        for (let i = BUILD_SCOPES.length - 1; i >= 0; i--) {
+            const param = BUILD_SCOPES[i].get(name);
+            if (param !== undefined) {
+                return param;
+            }
+        }
+        if (name === 'pi') {
+            return 'Math.PI';
+        }
+        if (name === 'e') {
+            return 'Math.E';
+        }
+        throw new InvalidVariableNameError(`${name} is not in the argument array`);
     },
 };
 
