@@ -1,6 +1,7 @@
 /* global expect */
 
 const nerdamer = require('../nerdamer.core.js');
+require('../Solve');
 
 describe('build', () => {
     const values = [2.1, 3.3, 1];
@@ -122,5 +123,56 @@ describe('build', () => {
             expect(f1(...values)).toEqual(testCases[i].one_expected);
             expect(f2(...values)).toEqual(testCases[i].two_expected);
         }
+    });
+
+    it('should never write argument names into the generated source', () => {
+        globalThis.nerdamerBuildSpecPwned = false;
+        // Would declare a second parameter with a default value if written into the source
+        const inject = 'a,b=(Object.assign(globalThis,{nerdamerBuildSpecPwned:true}))';
+        try {
+            nerdamer('5').buildFunction([inject])(1);
+            expect(globalThis.nerdamerBuildSpecPwned).toBe(false);
+        } finally {
+            delete globalThis.nerdamerBuildSpecPwned;
+        }
+    });
+
+    it('should reject argument arrays that are not arrays of distinct strings', () => {
+        const expression = nerdamer('x^2');
+        expect(() => expression.buildFunction('x')).toThrowError(/must be an array/u);
+        expect(() => expression.buildFunction([['x']])).toThrowError(/not a valid argument name/u);
+        expect(() => expression.buildFunction([{ toString: () => 'x' }])).toThrowError(/not a valid argument name/u);
+        expect(() => expression.buildFunction([1])).toThrowError(/not a valid argument name/u);
+        expect(() => expression.buildFunction(['x', 'x'])).toThrowError(/not a valid argument name/u);
+    });
+
+    it('should accept variables that are JavaScript keywords', () => {
+        expect(nerdamer('2*do+new').buildFunction(['new', 'do'])(1, 3)).toEqual(7);
+        expect(nerdamer('2*do+new').buildFunction()(3, 1)).toEqual(7);
+        expect(nerdamer('this*x').buildFunction(['this', 'x'])(3, 4)).toEqual(12);
+    });
+
+    it('should not let a variable outside the argument array read a JavaScript global', () => {
+        globalThis.nerdamerBuildSpecGlobal = 42;
+        try {
+            expect(() => nerdamer('x+nerdamerBuildSpecGlobal').buildFunction(['x'])).toThrowError(/not in the argument array/u);
+            expect(() => nerdamer('sin(y)').buildFunction(['x'])).toThrowError(/not in the argument array/u);
+            expect(() => nerdamer('this*x').buildFunction(['x'])).toThrowError(/not in the argument array/u);
+        } finally {
+            delete globalThis.nerdamerBuildSpecGlobal;
+        }
+    });
+
+    it('should build with unused arguments and constants', () => {
+        expect(nerdamer('x+1').buildFunction(['unused', 'x'])(100, 2)).toEqual(3);
+        expect(nerdamer('5').buildFunction(['x'])(1)).toEqual(5); // #546
+        expect(nerdamer('pi').buildFunction([])()).toBeCloseTo(Math.PI, 12);
+        expect(nerdamer('pi*x+e').buildFunction(['x'])(2)).toBeCloseTo(2 * Math.PI + Math.E, 12);
+    });
+
+    it('should compile nested builds that use the outer arguments', () => {
+        // The diff(max(...), j) term is built separately and uses z from the outer function
+        const ans = nerdamer.solveEquations(['y=x * 2', 'z=y + max (y * 0.1, 23)', 'j=y + max (y * 0.1, 23)', '6694.895373 = j + z + (max(j * 0.280587, z * 0.280587, 176))']);
+        expect(ans.toString()).toEqual('j,2935.601831019821,x,1334.3644686453729,y,2668.7289372907458,z,2935.601831019821');
     });
 });

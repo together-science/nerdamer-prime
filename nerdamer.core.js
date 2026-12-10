@@ -5968,6 +5968,10 @@ const BuildDeps = {
     },
 };
 
+// Generated parameter names by variable for the builds being compiled, outermost first
+/** @type {Map<string, string>[]} */
+const BUILD_SCOPES = [];
+
 /** Build object for compiling mathematical expressions to JavaScript functions. */
 const Build = {
     /** @type {Record<string, Record<string, Function | string | object> | Record<string, string>>} */
@@ -6039,7 +6043,7 @@ const Build = {
                 }
                 deps[1] += `let diff = ${diffStr};`;
                 deps[1] += f;
-                return [`diff(f)(${v})`, deps];
+                return [`diff(f)(${Build.paramName(v)})`, deps];
             },
         };
     },
@@ -6192,7 +6196,9 @@ const Build = {
             // The value
             let value;
 
-            if (group === S || group === P) {
+            if (group === S) {
+                value = Build.paramName(sym.value);
+            } else if (group === P) {
                 value = sym.value;
             } else if (group === FN) {
                 dependencies = Build.compileDependencies(sym.fname, dependencies);
@@ -6206,7 +6212,9 @@ const Build = {
                 }
             } else if (group === EX) {
                 const pg = sym.previousGroup;
-                if (pg === N || pg === S) {
+                if (pg === S) {
+                    value = Build.paramName(sym.value);
+                } else if (pg === N) {
                     value = sym.value;
                 } else if (pg === FN) {
                     value = ftextFunction(sym.fname);
@@ -6231,34 +6239,18 @@ const Build = {
 
             return [c.join('*'), xports.join('').replace(/\n+\s+/gu, ' ')];
         };
-        if (argArray) {
-            // Fix for issue #546
-            // Disable argument checking since it's a bit presumptuous.
-            // Consider f(x) = 5; If I explicitely pass in an argument array contain x
-            // this check will fail and complain since the function doesn't contain x.
-            /*
-             for (let i = 0; i < args.length; i++) {
-             let arg = args[i];
-             if (argArray.indexOf(arg) === -1)
-             err(arg + ' not found in argument array');
-             }
-             */
-            args = Build.checkArgs(argArray);
-        }
-        // The source refers to variables by name, so a variable that isn't a parameter would read
-        // the JavaScript global of that name (e.g. `process`, `globalThis`). It must be a parameter
-        // of this build or of an enclosing one: nested builds (Build.reformat.diff) are pasted into
-        // the outer function's source and see its parameters.
-        const inScope = new Set(args.concat(...BUILD_SCOPES));
-        for (const v of variables(symbol)) {
-            if (!inScope.has(v)) {
-                throw new InvalidVariableNameError(`${v} is not in the argument array`);
-            }
-        }
-
-        BUILD_SCOPES.push(args);
+        // Fix for issue #546: argArray may contain names that aren't in the expression
+        const names = argArray ? Build.checkArgs(argArray) : args;
+        // Variables become $0, $1, ... ($1_0, ... in nested builds) so no user-supplied name ends up in the source
+        const depth = BUILD_SCOPES.length;
+        args = names.map((_name, i) => (depth === 0 ? `$${i}` : `$${depth}_${i}`));
+        BUILD_SCOPES.push(new Map(names.map((name, i) => [name, args[i]])));
         let fArray;
         try {
+            // Reject unbound variables
+            for (const v of variables(symbol)) {
+                Build.paramName(v);
+            }
             fArray = ftext(symbol);
         } finally {
             BUILD_SCOPES.pop();
@@ -6276,16 +6268,14 @@ const Build = {
 
         const f = /** @type {(...args: number[]) => number} */ (
             // eslint-disable-next-line no-new-func
-            new Function(...args, `${(dependencies[1] || '') + fArray[1]} return ${fArray[0]};`)
+            new Function(...args, `'use strict'; ${(dependencies[1] || '') + fArray[1]} return ${fArray[0]};`)
         );
 
         return f;
     },
 
     /**
-     * Checks the parameter names for build(). They are written into the generated source, so
-     * each must be a valid nerdamer variable name (letters, digits, underscore) that isn't a
-     * JavaScript reserved word; anything else could change the code that is compiled.
+     * Checks that argArray is an array of distinct strings
      *
      * @param {unknown} argArray
      * @returns {string[]}
@@ -6294,27 +6284,39 @@ const Build = {
         if (!Array.isArray(argArray)) {
             throw new InvalidVariableNameError('The argument array must be an array of variable names');
         }
-        return argArray.map(arg => {
-            if (typeof arg !== 'string' || !validVarName(arg) || JS_RESERVED_WORDS.has(arg)) {
+        const seen = new Set();
+        for (const arg of argArray) {
+            if (typeof arg !== 'string' || seen.has(arg)) {
                 const shown = typeof arg === 'string' ? arg : typeof arg;
                 throw new InvalidVariableNameError(`${shown} is not a valid argument name`);
             }
-            return arg;
-        });
+            seen.add(arg);
+        }
+        return argArray;
+    },
+
+    /**
+     * Returns the generated name for a variable, or throws if it isn't an argument of this or an enclosing build
+     *
+     * @param {string} name
+     * @returns {string}
+     */
+    paramName(name) {
+        for (let i = BUILD_SCOPES.length - 1; i >= 0; i--) {
+            const param = BUILD_SCOPES[i].get(name);
+            if (param !== undefined) {
+                return param;
+            }
+        }
+        if (name === 'pi') {
+            return 'Math.PI';
+        }
+        if (name === 'e') {
+            return 'Math.E';
+        }
+        throw new InvalidVariableNameError(`${name} is not in the argument array`);
     },
 };
-
-/** Words that can't be parameter names in generated JavaScript (see Build.checkArgs). */
-const JS_RESERVED_WORDS = new Set(
-    (
-        'arguments await break case catch class const continue debugger default delete do else enum eval export ' +
-        'extends false finally for function if implements import in instanceof interface let new null package ' +
-        'private protected public return static super switch this throw true try typeof var void while with yield'
-    ).split(' ')
-);
-
-/** Parameters of the builds currently compiling, outermost first (see Build.build). */
-const BUILD_SCOPES = [];
 
 // Assign Build to CoreDeps immediately
 CoreDeps.classes.Build = Build;
